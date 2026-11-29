@@ -1,10 +1,12 @@
-import { useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Check,
   Code2,
   Copy,
   Database,
   Download,
+  KeyRound,
+  Lock,
   RefreshCw,
   RotateCcw,
   Save,
@@ -19,10 +21,14 @@ interface SettingsModalProps {
   settings: AppSettings;
   isSyncing: boolean;
   syncError: string | null;
+  authToken: string | null;
+  envManagedPassword: boolean;
   onClose: () => void;
   onSaveSettings: (next: AppSettings) => void;
   onSyncNow: (overrideUrl?: string) => Promise<void>;
   onResetDemoData: () => void;
+  onPasswordChanged: (newToken: string) => void;
+  onLogout: () => void;
 }
 
 export function SettingsModal({
@@ -30,17 +36,30 @@ export function SettingsModal({
   settings,
   isSyncing,
   syncError,
+  authToken,
+  envManagedPassword,
   onClose,
   onSaveSettings,
   onSyncNow,
   onResetDemoData,
+  onPasswordChanged,
+  onLogout,
 }: SettingsModalProps) {
-  const [activeTab, setActiveTab] = useState<'connection' | 'script'>('connection');
+  const [activeTab, setActiveTab] = useState<'connection' | 'script' | 'security'>('connection');
   const [url, setUrl] = useState(settings.scriptUrl);
   const [autoSync, setAutoSync] = useState(settings.autoSync);
   const [warningDays, setWarningDays] = useState(settings.expiryWarningDays);
   const [copied, setCopied] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
+
+  // Security password change state
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [pwSaving, setPwSaving] = useState(false);
+  const [pwMessage, setPwMessage] = useState<{ text: string; tone: 'success' | 'error' } | null>(
+    null
+  );
 
   useEffect(() => {
     if (isOpen) {
@@ -48,6 +67,10 @@ export function SettingsModal({
       setAutoSync(settings.autoSync);
       setWarningDays(settings.expiryWarningDays);
       setSavedNotice(false);
+      setPwMessage(null);
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
     }
   }, [isOpen, settings]);
 
@@ -85,7 +108,6 @@ export function SettingsModal({
       setCopied(true);
       setTimeout(() => setCopied(false), 2200);
     } catch {
-      // Fallback copy if clipboard API blocked
       const ta = document.createElement('textarea');
       ta.value = GOOGLE_APPS_SCRIPT_CODE;
       document.body.appendChild(ta);
@@ -106,6 +128,46 @@ export function SettingsModal({
     URL.revokeObjectURL(link.href);
   };
 
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwMessage(null);
+
+    if (newPassword.length < 4) {
+      setPwMessage({ text: 'New password must be at least 4 characters.', tone: 'error' });
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setPwMessage({ text: 'New passwords do not match.', tone: 'error' });
+      return;
+    }
+
+    setPwSaving(true);
+    try {
+      const res = await fetch('/api/auth/change-password', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      const data = (await res.json()) as { ok?: boolean; token?: string; error?: string };
+      if (!res.ok || !data.ok || !data.token) {
+        setPwMessage({ text: data.error || 'Could not update password.', tone: 'error' });
+        return;
+      }
+      onPasswordChanged(data.token);
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setPwMessage({ text: 'App password updated successfully.', tone: 'success' });
+    } catch {
+      setPwMessage({ text: 'Network error while updating password.', tone: 'error' });
+    } finally {
+      setPwSaving(false);
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 backdrop-blur-sm sm:items-center sm:p-4"
@@ -118,10 +180,10 @@ export function SettingsModal({
         <div className="flex items-center justify-between gap-4 border-b border-zinc-800 px-5 py-4">
           <div>
             <h2 id="settings-modal-title" className="text-base font-bold text-zinc-50">
-              Google Sheets Backend &amp; Settings
+              Google Sheets Backend &amp; Security Settings
             </h2>
             <p className="mt-0.5 text-xs text-zinc-400">
-              Connect a live Google Apps Script Web App URL or run in local demo mode.
+              Manage Google Sheets sync, Apps Script code, and login password.
             </p>
           </div>
           <button
@@ -135,11 +197,11 @@ export function SettingsModal({
         </div>
 
         {/* Tab Switcher */}
-        <div className="flex items-center gap-1 border-b border-zinc-800/80 bg-zinc-900/40 px-5 py-2.5">
+        <div className="flex items-center gap-1 overflow-x-auto border-b border-zinc-800/80 bg-zinc-900/40 px-5 py-2.5">
           <button
             type="button"
             onClick={() => setActiveTab('connection')}
-            className={`inline-flex min-h-[38px] items-center gap-2 rounded-lg px-3.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+            className={`inline-flex min-h-[38px] items-center gap-2 rounded-lg px-3.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
               activeTab === 'connection'
                 ? 'bg-zinc-800 text-zinc-50'
                 : 'text-zinc-400 hover:text-zinc-200'
@@ -151,7 +213,7 @@ export function SettingsModal({
           <button
             type="button"
             onClick={() => setActiveTab('script')}
-            className={`inline-flex min-h-[38px] items-center gap-2 rounded-lg px-3.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+            className={`inline-flex min-h-[38px] items-center gap-2 rounded-lg px-3.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
               activeTab === 'script'
                 ? 'bg-zinc-800 text-zinc-50'
                 : 'text-zinc-400 hover:text-zinc-200'
@@ -159,6 +221,18 @@ export function SettingsModal({
           >
             <Code2 className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Apps Script (Code.gs)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('security')}
+            className={`inline-flex min-h-[38px] items-center gap-2 rounded-lg px-3.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              activeTab === 'security'
+                ? 'bg-zinc-800 text-zinc-50'
+                : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Password &amp; Lock</span>
           </button>
         </div>
 
@@ -265,7 +339,7 @@ export function SettingsModal({
                 </button>
               </div>
             </div>
-          ) : (
+          ) : activeTab === 'script' ? (
             <div className="space-y-4">
               <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-4 text-xs leading-relaxed text-zinc-300">
                 <p className="font-semibold text-zinc-100">Quick Deployment Steps (2 minutes):</p>
@@ -319,6 +393,95 @@ export function SettingsModal({
               <pre className="max-h-80 overflow-auto rounded-xl border border-zinc-800 bg-zinc-900/90 p-4 font-mono text-[11px] leading-relaxed text-zinc-300">
                 <code>{GOOGLE_APPS_SCRIPT_CODE}</code>
               </pre>
+            </div>
+          ) : (
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-900/50 p-4">
+                <div>
+                  <div className="text-xs font-semibold text-zinc-100">App Startup Password Lock</div>
+                  <p className="mt-0.5 text-xs text-zinc-400">
+                    {envManagedPassword
+                      ? 'Managed permanently via the APP_PASSWORD secret in Settings → Secrets.'
+                      : 'Active for this server session. Set APP_PASSWORD in Settings → Secrets for permanent persistence across deployments.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onLogout();
+                  }}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-red-500/35 bg-red-500/15 px-3.5 text-xs font-semibold text-red-200 hover:bg-red-500/25 transition-colors whitespace-nowrap"
+                >
+                  <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Lock App Now</span>
+                </button>
+              </div>
+
+              {!envManagedPassword && (
+                <form
+                  onSubmit={handleChangePassword}
+                  className="space-y-3.5 rounded-xl border border-zinc-800 bg-zinc-900/40 p-4"
+                >
+                  <h3 className="text-xs font-semibold text-zinc-200">Change Login Password</h3>
+
+                  {pwMessage && (
+                    <div
+                      className={`rounded-xl border px-3.5 py-2.5 text-xs ${
+                        pwMessage.tone === 'success'
+                          ? 'border-emerald-500/40 bg-emerald-950/35 text-emerald-200'
+                          : 'border-red-500/40 bg-red-950/35 text-red-200'
+                      }`}
+                    >
+                      {pwMessage.text}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <div>
+                      <label className="mb-1 block text-xs text-zinc-400">Current Password</label>
+                      <input
+                        type="password"
+                        required
+                        value={currentPassword}
+                        onChange={(e) => setCurrentPassword(e.target.value)}
+                        className="h-10 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 text-xs text-zinc-100 focus:border-amber-500/60 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs text-zinc-400">New Password</label>
+                      <input
+                        type="password"
+                        required
+                        value={newPassword}
+                        onChange={(e) => setNewPassword(e.target.value)}
+                        className="h-10 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 text-xs text-zinc-100 focus:border-amber-500/60 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs text-zinc-400">Confirm New</label>
+                      <input
+                        type="password"
+                        required
+                        value={confirmNewPassword}
+                        onChange={(e) => setConfirmNewPassword(e.target.value)}
+                        className="h-10 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 text-xs text-zinc-100 focus:border-amber-500/60 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={pwSaving}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-amber-500 px-4 text-xs font-bold text-zinc-950 hover:bg-amber-400 disabled:opacity-60 transition-colors"
+                    >
+                      <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{pwSaving ? 'Updating...' : 'Update Password'}</span>
+                    </button>
+                  </div>
+                </form>
+              )}
             </div>
           )}
         </div>

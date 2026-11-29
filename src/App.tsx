@@ -9,6 +9,7 @@ import {
   FileSpreadsheet,
   FileText,
   LayoutGrid,
+  Lock,
   Menu,
   Plus,
   RefreshCw,
@@ -26,7 +27,9 @@ import { EquipmentFormModal } from './components/EquipmentFormModal';
 import { EquipmentTable } from './components/EquipmentTable';
 import { FleetAnalyticsPanel } from './components/FleetAnalyticsPanel';
 import { ImportExcelModal } from './components/ImportExcelModal';
+import { LoginScreen } from './components/LoginScreen';
 import { PdfPreviewModal } from './components/PdfPreviewModal';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { SettingsModal } from './components/SettingsModal';
 import { SheetSidebar } from './components/SheetSidebar';
 import { createInitialSampleWorkbook } from './data/sampleData';
@@ -56,6 +59,12 @@ type ViewMode = 'cards' | 'table';
 type SortMode = 'urgent' | 'sr' | 'equipment' | 'operator';
 
 export default function App() {
+  // Authentication state (Bearer token kept strictly in React memory)
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authMode, setAuthMode] = useState<'setup' | 'login'>('login');
+  const [envManagedPassword, setEnvManagedPassword] = useState(false);
+
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [workbook, setWorkbook] = useState<WorkbookData>(() => {
     const cached = loadCachedWorkbook();
@@ -105,13 +114,49 @@ export default function App() {
     saveCachedWorkbook(workbook);
   }, [workbook]);
 
-  // Auto-fetch from Google Sheets on initial mount if a URL is saved
+  // Check authentication status on startup
   useEffect(() => {
-    if (settings.scriptUrl) {
+    let active = true;
+    fetch('/api/auth/status')
+      .then((res) => res.json())
+      .then((data: { configured?: boolean; envManaged?: boolean }) => {
+        if (!active) return;
+        setAuthMode(data.configured ? 'login' : 'setup');
+        setEnvManagedPassword(Boolean(data.envManaged));
+      })
+      .catch(() => {
+        if (!active) return;
+        setAuthMode('login');
+      })
+      .finally(() => {
+        if (active) setAuthLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Auto-fetch from Google Sheets after login if a URL is saved
+  useEffect(() => {
+    if (authToken && settings.scriptUrl) {
       void handleSyncNow(settings.scriptUrl, true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [authToken]);
+
+  const handleLogout = async () => {
+    const token = authToken;
+    setAuthToken(null);
+    setAuthMode('login');
+    try {
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+    } catch {
+      // Ignore network errors on logout
+    }
+  };
 
   const sheetNames = useMemo(() => {
     const ordered: string[] = [...WORKBOOK_SHEETS];
@@ -435,6 +480,23 @@ export default function App() {
     { key: 'valid', label: 'Valid', count: kpiCounts.valid },
   ];
 
+  if (!authToken) {
+    return (
+      <>
+        <LoginScreen
+          mode={authMode}
+          loadingStatus={authLoading}
+          onAuthenticated={(token, envManaged) => {
+            setAuthToken(token);
+            setAuthMode('login');
+            setEnvManagedPassword(envManaged);
+          }}
+        />
+        <OfflineIndicator />
+      </>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100">
       {/* Compact Sticky Top Navigation Bar (56px height) */}
@@ -456,6 +518,8 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton />
+
             <button
               type="button"
               onClick={() => (settings.scriptUrl ? handleSyncNow() : setSettingsOpen(true))}
@@ -493,6 +557,16 @@ export default function App() {
             >
               <Plus className="h-4 w-4" aria-hidden="true" />
               <span>Add Equipment</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              aria-label="Lock app"
+              title="Lock app & return to password screen"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900/90 text-zinc-400 hover:border-red-500/40 hover:text-red-300 transition-colors shrink-0"
+            >
+              <Lock className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -949,10 +1023,17 @@ export default function App() {
         settings={settings}
         isSyncing={isSyncing}
         syncError={syncError}
+        authToken={authToken}
+        envManagedPassword={envManagedPassword}
         onClose={() => setSettingsOpen(false)}
         onSaveSettings={handleSaveSettings}
         onSyncNow={handleSyncNow}
         onResetDemoData={handleResetDemoData}
+        onPasswordChanged={(newToken) => {
+          setAuthToken(newToken);
+          showToast('Login password updated.', 'success');
+        }}
+        onLogout={handleLogout}
       />
 
       <ImportExcelModal
@@ -994,6 +1075,8 @@ export default function App() {
           showToast(`PDF generation error: ${msg}`, 'error');
         }}
       />
+
+      <OfflineIndicator />
     </div>
   );
 }
