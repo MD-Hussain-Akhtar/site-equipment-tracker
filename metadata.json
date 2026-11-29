@@ -1,0 +1,8 @@
+{
+  "name": "SiteFleet TUV Monitor",
+  "description": "Mobile-first Equipment & Expiry Monitoring Dashboard with live Google Sheets sync, smart TUV/licence alerts, and Excel/PDF reporting.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
